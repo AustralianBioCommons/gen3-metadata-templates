@@ -169,11 +169,11 @@ g3mt paths schema.json sample
 ```
 
 ```
-1. subject -> sample
+1. subject -> clinical_descriptor -> sample
 ```
 
-Each arrow is a parent → child link, so to submit a `sample` you first submit its
-`subject`. If a node can be reached more than one way you'll see several numbered
+Each arrow is a parent → child link, so to submit a `sample` you first submit
+the records above it. If a node can be reached more than one way you'll see several numbered
 paths and choose one with `--path`.
 
 ### Generate for one node, or several
@@ -203,5 +203,5 @@ Then fill and validate exactly as above.
 
 - [Concepts](concepts.md) — nodes, links, categories, paths, and `submitter_id`.
 - [Generating templates](generating-templates.md) — every selection and filter option.
-- [Filling in a template](filling-templates.md) — linking, one-to-many, multi-value cells.
+- [Filling in a template](filling-templates.md) — a gentle start-to-finish walkthrough; start here for your first workbook.
 - [Validating](validating.md) — every error type and what it means.

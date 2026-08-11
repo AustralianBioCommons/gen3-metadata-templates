@@ -59,7 +59,8 @@ This is how relationships are expressed without any special syntax:
 - **A child with several parents** — separate the parents' IDs in the cell with
   a semicolon (`;`), where the schema allows it.
 
-See [Filling in a template](filling-templates.md) for worked examples.
+See [Filling in a template](filling-templates.md) for a gentle start-to-finish
+walkthrough with worked examples.
 
 ## Categories
 
