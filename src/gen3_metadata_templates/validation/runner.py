@@ -21,7 +21,7 @@ from gen3_metadata_templates.constants import (
     DEFAULT_EXCLUDED_NODES,
     PRIMARY_KEY,
 )
-from gen3_metadata_templates.model import NodeTemplate, build_spec_for_nodes
+from gen3_metadata_templates.model import NodeTemplate, build_spec_for_nodes, layout_fingerprint
 from gen3_metadata_templates.paths import Chooser, enumerate_paths, resolve_path
 from gen3_metadata_templates.schema import SchemaBundle
 from gen3_metadata_templates.validation.messages import friendly_message
@@ -50,16 +50,78 @@ def validate_workbook(
         paths=layout.paths,
         excluded_columns=excluded_columns,
     )
+    _apply_recorded_sheet_names(spec, meta)
     parsed = read_workbook(workbook_path, spec)
 
     report = ValidationReport(warnings=list(parsed.warnings))
     _check_schema_version(meta, bundle, report)
+    _check_layout_fingerprint(meta, spec, report)
     excluded_set = set(excluded_nodes)
 
     for node_template in spec.nodes:
         _validate_node(bundle, node_template, spec, parsed, report, excluded_set)
 
+    _check_structure(workbook_path, spec, meta, parsed, report)
+
     return report
+
+
+def _apply_recorded_sheet_names(spec, meta) -> None:
+    """Prefer the sheet names the workbook actually recorded over recomputed ones.
+
+    Sheet names for long node names are truncated with ``~NN`` suffixes whose
+    numbering depends on the whole node list — so recomputing them against a
+    schema where a node was added, removed, or renamed can shift every suffix
+    and silently skip sheets. The ``_g3mt`` sheet records the exact
+    node -> sheet mapping the writer used; trusting it makes the reader look
+    sheets up by the names they really have. Applied all-or-nothing: if the
+    recorded names would collide (corrupted metadata), the recomputed names
+    stand.
+    """
+    recorded = (meta or {}).get("node_sheets") or {}
+    if not recorded:
+        return
+    proposed = {nt.node: recorded.get(nt.node, nt.sheet_name) for nt in spec.nodes}
+    if len(set(proposed.values())) != len(proposed):
+        return
+    for nt in spec.nodes:
+        nt.sheet_name = proposed[nt.node]
+
+
+def _check_layout_fingerprint(meta, spec, report) -> None:
+    """Warn (don't fail) when the workbook's column layout no longer matches.
+
+    The fingerprint hashes the sheet order and every header list, so it
+    catches a dictionary edited without a version bump — which the
+    schema-version check cannot see. Absent on workbooks made before g3mt
+    2.4.0; those stay silent.
+    """
+    recorded = str((meta or {}).get("layout_fingerprint") or "").strip()
+    if not recorded:
+        return
+    if recorded != layout_fingerprint(spec):
+        report.warnings.append(
+            "The column layout this workbook was generated with differs from what "
+            "the schema produces now — the dictionary may have changed without a "
+            "version bump, or the template was generated with custom column "
+            "filters. Regenerate the template to be safe."
+        )
+
+
+def _check_structure(workbook_path, spec, meta, parsed, report) -> None:
+    """Run the file-level structure checks; they must never break validation."""
+    from gen3_metadata_templates.validation.structure import check_structure
+
+    try:
+        warnings, findings = check_structure(workbook_path, spec, meta, parsed)
+    except Exception:  # pragma: no cover - defensive: never mask value checks
+        report.warnings.append(
+            "Structure checks (stripped dropdowns, renamed sheets) were skipped "
+            "because the workbook could not be re-read for them."
+        )
+        return
+    report.warnings.extend(warnings)
+    report.findings.extend(findings)
 
 
 def _check_schema_version(meta, bundle, report) -> None:

@@ -79,15 +79,20 @@ def test_foreign_key_dropdown_targets_parent_sheet(sample_workbook):
 
 
 def test_enum_dropdown_lists_allowed_values(sample_workbook):
-    """An enum column offers exactly its allowed values as a dropdown."""
+    """An enum column's dropdown is backed by a named range holding its values.
+
+    Enums are always written to the hidden lists sheet (not inlined): the
+    range sidesteps Excel's 255-character inline cap and gives the
+    conditional-format guard something to COUNTIF against.
+    """
     path, _ = sample_workbook
     wb = openpyxl.load_workbook(path)
     ws = wb["sample"]
-    enum_formulas = [
-        dv.formula1 for dv in ws.data_validations.dataValidation if "Blood" in str(dv.formula1)
-    ]
-    assert enum_formulas, "expected a dropdown containing the sample_type values"
-    assert "Tissue" in enum_formulas[0] and "Saliva" in enum_formulas[0]
+    formulas = [dv.formula1 for dv in ws.data_validations.dataValidation]
+    assert "enum_sample_sample_type" in formulas
+    lists = wb["_lists"]
+    values = {c.value for col in lists.iter_cols() for c in col if c.value}
+    assert {"Blood", "Tissue", "Saliva"} <= values
 
 
 def test_dictionary_has_one_row_per_column(sample_workbook):
@@ -248,3 +253,95 @@ def test_a_node_named_like_a_guide_sheet_does_not_collide():
     assert mapping["Dictionary"] != "Dictionary"
     assert mapping["Instructions"] != "Instructions"
     assert mapping["subject"] == "subject"
+
+
+def _long_enum_spec(tmp_prop: str = "tube_type"):
+    """Two sibling nodes sharing a long-enum property of the same name.
+
+    No shipped fixture carries a >255-character enum on two nodes, but that is
+    exactly the shape that used to emit the same workbook-level defined name
+    twice — which makes Excel offer to "repair" (i.e. mangle) the file. The
+    spec is hand-built so the trap is reproduced deliberately.
+    """
+    from gen3_metadata_templates.model import (
+        ColumnKind,
+        ColumnSpec,
+        NodeTemplate,
+        TemplateSpec,
+    )
+
+    long_enum = tuple(f"Allowed value number {i:03d}" for i in range(20))  # > 255 chars joined
+
+    def node(name: str) -> NodeTemplate:
+        return NodeTemplate(
+            node=name,
+            sheet_name=name,
+            description="",
+            columns=[
+                ColumnSpec(
+                    header="submitter_id",
+                    prop_name="submitter_id",
+                    kind=ColumnKind.PK,
+                    data_type="string",
+                    required=True,
+                ),
+                ColumnSpec(
+                    header=tmp_prop,
+                    prop_name=tmp_prop,
+                    kind=ColumnKind.PROPERTY,
+                    data_type="enum",
+                    required=False,
+                    enum=long_enum,
+                ),
+            ],
+        )
+
+    return TemplateSpec(
+        schema_path="hand-built",
+        target_node="node_b",
+        path=["node_a", "node_b"],
+        nodes=[node("node_a"), node("node_b")],
+    )
+
+
+def test_long_enum_defined_names_are_node_scoped_and_unique(tmp_path):
+    """Two nodes with the same long-enum property get two distinct range names.
+
+    Expected: `enum_node_a_tube_type` and `enum_node_b_tube_type` (node-scoped,
+    property named once — not the old doubled `enum_tube_type_tube_type`), each
+    defined exactly once, so Excel never sees a duplicate defined name and
+    never prompts to repair the workbook.
+    """
+    out = tmp_path / "long_enums.xlsx"
+    write_template(_long_enum_spec(), out, data_rows=5)
+
+    wb = openpyxl.load_workbook(out)
+    names = list(wb.defined_names)
+    assert "enum_node_a_tube_type" in names
+    assert "enum_node_b_tube_type" in names
+    assert not any(n == "enum_tube_type_tube_type" for n in names)
+    assert len(names) == len(set(names))
+
+    # Each sheet's dropdown references its own node's name.
+    for node in ("node_a", "node_b"):
+        dvs = wb[node].data_validations.dataValidation
+        formulas = [dv.formula1 for dv in dvs]
+        assert any(f == f"enum_{node}_tube_type" for f in formulas), formulas
+
+
+def test_meta_sheet_records_layout_fingerprint(sample_workbook):
+    """_g3mt carries a layout fingerprint matching the spec, stable on rebuild.
+
+    The fingerprint is what lets validate notice a template whose column
+    layout no longer matches the schema even when the dictionary version
+    string is unchanged. It must equal `layout_fingerprint(spec)` and start
+    with the algorithm tag.
+    """
+    from gen3_metadata_templates.model import layout_fingerprint
+
+    path, spec = sample_workbook
+    wb = openpyxl.load_workbook(path)
+    meta = {row[0].value: row[1].value for row in wb[META_SHEET].iter_rows() if row[0].value}
+    recorded = meta.get("layout_fingerprint")
+    assert recorded == layout_fingerprint(spec)
+    assert str(recorded).startswith("v1:")

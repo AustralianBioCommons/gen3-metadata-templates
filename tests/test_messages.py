@@ -87,3 +87,46 @@ def test_link_error_points_to_parent_sheet():
     msg = friendly_message(error, None)
     assert "ghost" in msg
     assert "subject" in msg
+
+
+def test_scientific_notation_gets_an_excel_hint():
+    """A value like '1.2e-05' earns an explanation naming Excel as the culprit.
+
+    Nobody types scientific notation into a metadata sheet; Excel converts
+    long numbers to it. Without the hint, "'1.2e-05' is not text" reads as
+    nonsense to a submitter staring at what they typed as a plain number.
+    """
+    error = {
+        "validator": "type",
+        "validator_value": "string",
+        "validation_error": "'1.2e-05' is not of type 'string'",
+    }
+    msg = friendly_message(error, None)
+    assert "scientific notation" in msg
+    assert "format the column as Text" in msg
+
+
+def test_boolean_in_string_column_gets_an_excel_hint():
+    """'True' in a text column is explained as Excel's auto-conversion."""
+    error = {
+        "validator": "type",
+        "validator_value": "string",
+        "validation_error": "'True' is not of type 'string'",
+    }
+    msg = friendly_message(error, None)
+    assert "TRUE/FALSE" in msg
+
+
+def test_enum_error_suggests_the_near_miss():
+    """A close misspelling of an allowed value earns a "Did you mean" hint.
+
+    'Femal' is one keystroke from 'Female'; listing six allowed values without
+    pointing at the obvious match makes the user do the diffing themselves.
+    """
+    error = {
+        "validator": "enum",
+        "validation_error": "'Femal' is not one of ['Male', 'Female', 'Unknown']",
+    }
+    col = _col(header="sex", prop_name="sex", data_type="enum", enum=("Male", "Female", "Unknown"))
+    msg = friendly_message(error, col)
+    assert "Did you mean 'Female'?" in msg

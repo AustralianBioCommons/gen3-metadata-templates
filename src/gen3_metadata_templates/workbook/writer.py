@@ -22,12 +22,35 @@ from gen3_metadata_templates.constants import (
     INSTRUCTIONS_SHEET,
     LIST_SPLIT_CHAR,
     LISTS_SHEET,
-    MAX_INLINE_LIST_LEN,
     META_FORMAT,
     META_SHEET,
 )
-from gen3_metadata_templates.model import ColumnKind, ColumnSpec, NodeTemplate, TemplateSpec
+from gen3_metadata_templates.model import (
+    ColumnKind,
+    ColumnSpec,
+    NodeTemplate,
+    TemplateSpec,
+    layout_fingerprint,
+)
 from gen3_metadata_templates.workbook.naming import enum_range, named_range
+
+# Sheet protection that keeps the header and hint rows uneditable while letting
+# everything a submitter legitimately does work: plain Ctrl+V (which pastes
+# formats, so formatting must be allowed), inserting/deleting data rows,
+# sorting, and the filter arrows. Column insert/delete stays blocked because
+# the reader and downstream ingestion match columns by header position
+# conventions. Editing a locked cell (rows 1-2) is still refused.
+PROTECT_OPTIONS = {
+    "format_cells": True,
+    "format_columns": True,
+    "format_rows": True,
+    "insert_rows": True,
+    "delete_rows": True,
+    "sort": True,
+    "autofilter": True,
+    "select_locked_cells": True,
+    "select_unlocked_cells": True,
+}
 
 
 def write_template(
@@ -120,6 +143,11 @@ def _build_formats(workbook) -> dict:
         ),
         "data_text": workbook.add_format({"num_format": "@", "locked": False}),
         "data_general": workbook.add_format({"locked": False}),
+        # Conditional-format fills for live invalid-value highlighting. Excel
+        # never runs data validation on pasted cells, but conditional formats
+        # DO evaluate them — this is what makes a pasted bad value visible.
+        "cf_invalid": workbook.add_format({"bg_color": "#FFC7CE", "font_color": "#9C0006"}),
+        "cf_unknown_link": workbook.add_format({"bg_color": "#FFEB9C", "font_color": "#9C6500"}),
         "title": workbook.add_format({"bold": True, "font_size": 16}),
         "subtitle": workbook.add_format({"bold": True, "font_size": 12, "font_color": "#1F4E78"}),
         "wrap": workbook.add_format({"text_wrap": True, "valign": "top"}),
@@ -179,6 +207,7 @@ def _write_node_sheet(
     sheet = workbook.add_worksheet(node_template.sheet_name)
     first_data_row = 2  # 0-indexed row 2 == Excel row 3
     last_data_row = first_data_row + data_rows - 1
+    dropdown_kinds = expected_dropdown_columns(node_template, spec)
 
     for col_idx, col in enumerate(node_template.columns):
         header_fmt = fmts["header_required"] if col.required else fmts["header_optional"]
@@ -203,6 +232,18 @@ def _write_node_sheet(
             spec,
             lists_sheet,
             lists_state,
+            node_template.node,
+            dropdown_kinds.get(col.header),
+        )
+        _apply_conditional_flags(
+            sheet,
+            col,
+            col_idx,
+            first_data_row,
+            last_data_row,
+            node_template.node,
+            dropdown_kinds.get(col.header),
+            fmts,
         )
 
     # A workbook-scoped name pointing at this sheet's submitter_id column, so
@@ -216,7 +257,32 @@ def _write_node_sheet(
     sheet.freeze_panes(2, 1)
     sheet.autofilter(0, 0, 0, max(len(node_template.columns) - 1, 0))
     if protect_headers:
-        sheet.protect()
+        sheet.protect(options=PROTECT_OPTIONS)
+
+
+def expected_dropdown_columns(node_template: NodeTemplate, spec: TemplateSpec) -> dict:
+    """Which columns of a sheet get an entry-time Excel validation, and its kind.
+
+    Returns ``{header: "link" | "boolean" | "enum" | "integer" | "number"}``.
+    Link/boolean/enum kinds are dropdowns; integer/number kinds are typed-entry
+    checks. This is the single decision point shared by the writer (which
+    attaches the validations) and the validate-time structure check (which
+    warns when they have been stripped, usually by pasting) — so the two can
+    never drift.
+    """
+    expected: dict = {}
+    for col in node_template.columns:
+        if col.kind is ColumnKind.LINK:
+            # Only single-valued links whose parent sheet is in the workbook.
+            if not col.is_multi and spec.node_template(col.link_target) is not None:
+                expected[col.header] = "link"
+        elif col.data_type == "boolean":
+            expected[col.header] = "boolean"
+        elif col.enum and not col.is_multi:
+            expected[col.header] = "enum"
+        elif col.data_type in ("integer", "number"):
+            expected[col.header] = col.data_type
+    return expected
 
 
 def _apply_validation(
@@ -229,33 +295,33 @@ def _apply_validation(
     spec: TemplateSpec,
     lists_sheet,
     lists_state: dict,
+    node: str,
+    dropdown_kind: Optional[str],
 ) -> None:
     """Attach an Excel dropdown to a column where it makes sense."""
     # Foreign-key column -> pick from the parent sheet's submitter_id column.
-    if col.kind is ColumnKind.LINK and not col.is_multi:
-        parent_nt = spec.node_template(col.link_target)
-        if parent_nt is not None:
-            parent_sheet = parent_nt.sheet_name
-            sheet.data_validation(
-                first_row,
-                col_idx,
-                last_row,
-                col_idx,
-                {
-                    "validate": "list",
-                    "source": f"={named_range(col.link_target)}",
-                    "error_type": "warning",
-                    "error_title": "Unknown ID",
-                    "error_message": (
-                        f"Pick a submitter_id from the '{parent_sheet}' sheet, or type "
-                        f"it if you will add that row later."
-                    ),
-                },
-            )
+    if dropdown_kind == "link":
+        parent_sheet = _sheet_for_node(spec, col.link_target)
+        sheet.data_validation(
+            first_row,
+            col_idx,
+            last_row,
+            col_idx,
+            {
+                "validate": "list",
+                "source": f"={named_range(col.link_target)}",
+                "error_type": "warning",
+                "error_title": "Unknown ID",
+                "error_message": (
+                    f"Pick a submitter_id from the '{parent_sheet}' sheet, or type "
+                    f"it if you will add that row later."
+                ),
+            },
+        )
         return
 
     # Boolean -> TRUE/FALSE.
-    if col.data_type == "boolean":
+    if dropdown_kind == "boolean":
         sheet.data_validation(
             first_row,
             col_idx,
@@ -268,13 +334,12 @@ def _apply_validation(
         )
         return
 
-    # Enum (single value only) -> dropdown of allowed values.
-    if col.enum and not col.is_multi:
-        joined = ",".join(col.enum)
-        if len(joined) <= MAX_INLINE_LIST_LEN:
-            source = list(col.enum)
-        else:
-            source = _write_enum_list(lists_sheet, lists_state, workbook, col)
+    # Enum (single value only) -> dropdown of allowed values. Always backed by
+    # a range on the hidden lists sheet: it sidesteps Excel's 255-character
+    # inline-list cap, and gives the conditional-format guard a range to
+    # COUNTIF against.
+    if dropdown_kind == "enum":
+        source = _write_enum_list(lists_sheet, lists_state, workbook, col, node)
         sheet.data_validation(
             first_row,
             col_idx,
@@ -288,22 +353,168 @@ def _apply_validation(
                 "error_message": "Choose one of the values from the dropdown.",
             },
         )
+        return
+
+    # Numeric columns -> typed-entry checks (wide bounds; the point is the
+    # type, not a range — schema ranges are enforced at validate time).
+    if dropdown_kind == "integer":
+        sheet.data_validation(
+            first_row,
+            col_idx,
+            last_row,
+            col_idx,
+            {
+                "validate": "integer",
+                "criteria": "between",
+                "minimum": -999999999999999,
+                "maximum": 999999999999999,
+                "error_type": "stop",
+                "error_title": "Not a whole number",
+                "error_message": "This column needs a whole number (e.g. 42).",
+            },
+        )
+        return
+
+    if dropdown_kind == "number":
+        sheet.data_validation(
+            first_row,
+            col_idx,
+            last_row,
+            col_idx,
+            {
+                "validate": "decimal",
+                "criteria": "between",
+                "minimum": -1e307,
+                "maximum": 1e307,
+                "error_type": "stop",
+                "error_title": "Not a number",
+                "error_message": "This column needs a number (e.g. 3.14).",
+            },
+        )
 
 
-def _write_enum_list(lists_sheet, lists_state: dict, workbook, col: ColumnSpec) -> str:
+def _apply_conditional_flags(
+    sheet,
+    col: ColumnSpec,
+    col_idx: int,
+    first_row: int,
+    last_row: int,
+    node: str,
+    dropdown_kind: Optional[str],
+    fmts: dict,
+) -> None:
+    """Paint invalid values red (and unknown parent IDs amber) as they appear.
+
+    Excel never runs data validation on pasted cells — pasting even replaces
+    the validation itself — but conditional-format rules live on the SHEET
+    over a fixed range, so they keep evaluating pasted values. This is the
+    guard that makes a pasted bad value visible immediately instead of only at
+    ``g3mt validate`` time. Multi-value (``;``-separated) columns are skipped:
+    no Excel formula can split them, so the validator remains their only check.
+    """
+    letter = _col_letter(col_idx)
+    cell = f"${letter}{first_row + 1}"  # anchored column, relative row
+    formula = _invalid_formula(cell, col, node, dropdown_kind)
+    if formula is None:
+        return
+    fmt = fmts["cf_unknown_link"] if dropdown_kind == "link" else fmts["cf_invalid"]
+
+    # Per-cell highlighting: works for typed values and Paste Special -> Values.
+    # A PLAIN paste splices the pasted cells out of this rule's range (Excel
+    # replaces their conditional formatting with the source's), which is why
+    # the hint-row flag below exists.
+    sheet.conditional_format(
+        first_row,
+        col_idx,
+        last_row,
+        col_idx,
+        {"type": "formula", "criteria": formula, "format": fmt},
+    )
+
+    # Column-health flag on the HINT cell (row 2). That cell is locked, so no
+    # paste can ever touch it — its rule cannot be spliced away — making it the
+    # paste-proof indicator: it lights up when ANY value below is invalid.
+    rng = f"${letter}${first_row + 1}:${letter}${last_row + 1}"
+    health = _column_health_formula(rng, col, node, dropdown_kind)
+    sheet.conditional_format(
+        1,
+        col_idx,
+        1,
+        col_idx,
+        {"type": "formula", "criteria": health, "format": fmt},
+    )
+
+
+def _invalid_formula(cell: str, col: ColumnSpec, node: str, kind: Optional[str]) -> Optional[str]:
+    """The per-cell "this value is invalid" formula for one guarded column.
+
+    Acceptance mirrors what the reader coerces: booleans accept TRUE/FALSE and
+    the text spellings true/false/yes/no in any case; numeric checks coerce
+    numeric text with ``--`` but flag logicals (a pasted boolean FALSE is 0 to
+    Excel arithmetic, which must not pass as an integer).
+    """
+    if kind == "link":
+        return f'=AND({cell}<>"",COUNTIF({named_range(col.link_target)},{cell})=0)'
+    if kind == "enum":
+        return f'=AND({cell}<>"",COUNTIF({enum_range(node, col.prop_name)},{cell})=0)'
+    if kind == "boolean":
+        # No array constants: Excel forbids them in conditional-formatting
+        # formulas and "repairs" (mangles) any file that contains one.
+        text = f'LOWER({cell}&"")'
+        accepted = "+".join(f'({text}="{w}")' for w in ("true", "false", "yes", "no"))
+        return f'=AND({cell}<>"",({accepted})=0)'
+    if kind == "integer":
+        return f'=AND({cell}<>"",OR(ISLOGICAL({cell}),IFERROR(INT(--{cell})<>--{cell},TRUE)))'
+    if kind == "number":
+        return f'=AND({cell}<>"",OR(ISLOGICAL({cell}),ISERROR(--{cell})))'
+    return None
+
+
+def _column_health_formula(rng: str, col: ColumnSpec, node: str, kind: Optional[str]) -> str:
+    """An any-invalid-value-below check, evaluated as one array formula.
+
+    SUMPRODUCT keeps every per-cell error contained to its element, so one bad
+    cell can't poison the whole check.
+    """
+    filled = f'--({rng}<>"")'
+    if kind == "link":
+        bad = f"--(COUNTIF({named_range(col.link_target)},{rng})=0)"
+    elif kind == "enum":
+        bad = f"--(COUNTIF({enum_range(node, col.prop_name)},{rng})=0)"
+    elif kind == "boolean":
+        text = f'LOWER({rng}&"")'
+        accepted = "+".join(f'({text}="{w}")' for w in ("true", "false", "yes", "no"))
+        bad = f"--(({accepted})=0)"
+    elif kind == "integer":
+        bad = f"--((ISLOGICAL({rng})+IFERROR(INT(--{rng})<>--{rng},TRUE))>0)"
+    else:  # number
+        bad = f"--((ISLOGICAL({rng})+ISERROR(--{rng}))>0)"
+    return f"=SUMPRODUCT({filled},{bad})>0"
+
+
+def _write_enum_list(lists_sheet, lists_state: dict, workbook, col: ColumnSpec, node: str) -> str:
     """Write a long enum's values down a hidden column and return its range name.
 
     Excel rejects an inline dropdown list longer than 255 characters, so long
-    enums live on a hidden sheet and are referenced by a defined name.
+    enums live on a hidden sheet and are referenced by a defined name scoped to
+    ``(node, property)``. Defining the same workbook-level name twice makes
+    Excel flag the file for repair, so a name is only ever emitted once — a
+    repeat request (same node twice in a spec would be a bug elsewhere) just
+    reuses the existing backing list.
     """
+    name = enum_range(node, col.prop_name)
+    named = lists_state.setdefault("named", {})
+    if name in named:
+        return named[name]
+
     col_idx = lists_state["col"]
     for row_idx, value in enumerate(col.enum):
         lists_sheet.write(row_idx, col_idx, value)
     letter = _col_letter(col_idx)
-    name = enum_range(col.prop_name, col.header)
     workbook.define_name(name, f"='{LISTS_SHEET}'!${letter}$1:${letter}${len(col.enum)}")
     lists_state["col"] += 1
-    return f"={name}"
+    named[name] = f"={name}"
+    return named[name]
 
 
 def _col_letter(index: int) -> str:
@@ -488,6 +699,9 @@ def _write_meta(workbook, spec: TemplateSpec, fmts: dict, data_rows: int) -> Non
         ("target_paths", json.dumps({t: list(p) for t, p in spec.paths.items()})),
         ("selection_category", spec.category or ""),
         ("data_rows", str(data_rows)),
+        # Additive key (meta_format stays 2): lets validate detect a layout
+        # that no longer matches the schema even when _dict_version is unchanged.
+        ("layout_fingerprint", layout_fingerprint(spec)),
     ]
     for row_idx, (key, value) in enumerate(rows):
         sheet.write(row_idx, 0, key, fmts["meta_key"])

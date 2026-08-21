@@ -172,10 +172,28 @@ are on the left.
   the parent sheet.
 - **Enum columns** list their allowed values.
 - **Boolean columns** offer `TRUE` / `FALSE`.
+- **Integer and number columns** reject non-numeric typed entry with a stop
+  dialog.
+
+**Invalid values are highlighted live, at two levels.** Every checked column
+carries a conditional-format rule that paints an invalid value red — amber for
+a parent ID that doesn't (yet) match the parent sheet. Excel strips that
+per-cell rule from cells a plain paste covers (paste replaces their
+formatting), so each column also carries a **paste-proof flag on its locked
+hint cell** (row 2): it lights up whenever any value below it is invalid, and
+no paste can ever touch it. Highlighting is advisory: the authoritative check
+is still `g3mt validate`.
 
 The link dropdown is a *warning*, not a hard block — you're allowed to type an
 ID for a parent row you haven't added yet. Validation is what enforces that the
 reference actually exists.
+
+**Protection.** Node sheets are protected so the header and hint rows can't be
+edited, but everything a submitter normally does stays allowed: pasting,
+formatting, inserting/deleting rows, sorting, and the filter arrows. Inserting
+or deleting *columns* is blocked, because readers and downstream ingestion rely
+on the header layout. There is no password. Pass `--no-protect` to generate
+fully editable sheets.
 
 ### Instructions sheet
 
@@ -194,8 +212,9 @@ values (for enums), and what it links to.
 
 There are also two hidden sheets (`_g3mt` and `_lists`) that the tool uses to
 record how the workbook was generated and to back long dropdowns. `_g3mt` stores
-the g3mt version, the schema source and dictionary version, the target node, and
-the node path. You can ignore these sheets; don't delete them, as `validate`
+the g3mt version, the schema source and dictionary version, the target node, the
+node path, the node-to-sheet-name map, and a fingerprint of the column layout
+(used to warn when the schema's layout has drifted since generation). You can ignore these sheets; don't delete them, as `validate`
 reads `_g3mt` to recover the schema and path automatically and to check the
 schema version.
 

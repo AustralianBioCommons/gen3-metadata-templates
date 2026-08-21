@@ -65,6 +65,7 @@ merged and ordered parents-first.
 | `-o, --output PATH` | Where to write the `.xlsx`. Default: derived from the selection (see [Generating templates](generating-templates.md#default-output-filename)). |
 | `--rows N` | Blank data rows to provision per sheet. Default: `5000`. |
 | `--force` | Overwrite the output file if it already exists. |
+| `--protect/--no-protect` | Lock the header and hint rows (default on; pasting, sorting and row insert/delete stay allowed). |
 
 **Path selection**
 
@@ -91,6 +92,7 @@ g3mt generate schema.json sample -o sample_template.xlsx
 g3mt generate schema.json sample --path 2 --exclude-node acknowledgement
 g3mt generate schema.json sample --list-paths
 g3mt generate schema.json sample --include-node project --rows 1000
+g3mt generate schema.json sample --no-protect -o editable_template.xlsx
 ```
 
 ---
@@ -116,6 +118,7 @@ g3mt validate WORKBOOK --schema SCHEMA [options]
 | `-s, --schema SCHEMA` | Path or `http(s)://` URL to the Gen3 JSON schema bundle. **Required.** |
 | `--annotate PATH` | Write a copy of the workbook with problem cells highlighted. |
 | `--json` | Print the report as JSON instead of tables. |
+| `--json-out FILE` | Also write the JSON report to FILE (written on pass and fail). |
 | `-v, --verbose` | Also show the raw underlying error messages. |
 | `--path TEXT` | Comma-separated list of the nodes the workbook contains, if it has no `g3mt` metadata. |
 

@@ -90,7 +90,12 @@ discovered late, as opaque errors.
 - **Path selection** — when a node is reachable by more than one chain of
   parents, you choose which one the template covers.
 - **Precise, plain-English validation** — errors located to the cell, rephrased
-  for non-developers, with an optional highlighted copy of your file.
+  for non-developers, with an optional highlighted copy of your file and a
+  `--json-out` report artifact for pipelines.
+- **Paste-friendly protection** — the header rows can't be edited, but pasting,
+  formatting, sorting and row insert/delete all work (`--no-protect` for fully
+  editable sheets). Validation warns when pasting removed dropdowns, when data
+  ran past the provisioned rows, and when Excel mangled IDs or dates.
 - **Use it as a CLI or a Python library** — the CLI is a thin shell over an
   importable core.
 

@@ -72,6 +72,24 @@ validation): an optional column missing from a sheet, or a link that points at a
 node the workbook doesn't include (so there's nothing to check it against).
 Warnings don't change the exit code.
 
+Validation also inspects the workbook's *structure* and warns about:
+
+- **Stripped dropdowns/entry checks** — a filled sheet whose in-Excel checks were removed
+  (Excel does this when you paste over them). Values are still fully checked;
+  the warning just tells you the in-sheet guardrails are gone.
+- **Data past the provisioned rows** — records below the area the template set
+  up (no dropdowns or text formatting there, but still validated).
+- **Layout drift** — the workbook's recorded column-layout fingerprint no
+  longer matches what the schema produces, meaning the dictionary changed
+  without a version bump (or the template used custom column filters).
+- **Excel conversions** — columns where values arrived as numbers or dates in
+  text/ID columns (leading/trailing zeros may be lost), and enum values that
+  were matched ignoring case and spacing.
+
+One structural problem is an **error**, not a warning: a sheet from the
+template is missing while the workbook contains an unrecognised sheet with
+data — usually a renamed sheet, whose records were never checked at all.
+
 One warning worth calling out is a **schema-version mismatch**. Each template
 records the dictionary version it was generated from; if you validate it against
 a different version of the schema, `g3mt` warns you (for example: *"This workbook
@@ -99,6 +117,7 @@ your work is never overwritten.
 | Flag | Effect |
 |---|---|
 | `--json` | Print the report as JSON instead of tables (for scripts / other tools). |
+| `--json-out FILE` | Also write the JSON report to FILE, on pass and fail (a pipeline artifact). |
 | `-v, --verbose` | Also show the raw underlying error message beside each plain-English one. |
 | `--path` | Node path, if the workbook has no `g3mt` metadata. |
 

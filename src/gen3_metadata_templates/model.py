@@ -10,6 +10,8 @@ what the columns are.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
@@ -54,6 +56,9 @@ class ColumnSpec:
     link_target: Optional[str] = None
     link_multiplicity: Optional[str] = None
     is_multi: bool = False
+    # For array properties: the declared items type ("string", "integer", ...),
+    # so the reader can coerce each ";"-separated part correctly.
+    item_type: Optional[str] = None
 
 
 @dataclass
@@ -149,11 +154,15 @@ def _derive_property_column(prop_name: str, prop: dict, required: bool) -> Colum
     enum = _collect_enum(prop)
     raw_type = prop.get("type")
     is_multi = False
+    item_type: Optional[str] = None
 
     if raw_type is not None:
         data_type = _normalise_type(raw_type)
         if data_type == "array":
             is_multi = True
+            items = prop.get("items")
+            if isinstance(items, dict) and items.get("type") is not None:
+                item_type = _normalise_type(items["type"])
     elif enum is not None:
         data_type = "enum"
     else:
@@ -173,7 +182,22 @@ def _derive_property_column(prop_name: str, prop: dict, required: bool) -> Colum
         enum=enum,
         pattern=prop.get("pattern"),
         is_multi=is_multi,
+        item_type=item_type,
     )
+
+
+def layout_fingerprint(spec: TemplateSpec) -> str:
+    """A stable hash of the workbook's column layout.
+
+    Covers the sheet order and every sheet's ordered header list — exactly what
+    the reader depends on. Recorded in the ``_g3mt`` sheet at generation time so
+    validation can detect a template whose layout no longer matches what the
+    schema produces, even when the dictionary version string did not change.
+    The ``v1:`` prefix leaves room to evolve the algorithm.
+    """
+    payload = [[nt.node, [c.header for c in nt.columns]] for nt in spec.nodes]
+    digest = hashlib.sha256(json.dumps(payload, separators=(",", ":")).encode()).hexdigest()
+    return f"v1:{digest}"
 
 
 def _link_columns(

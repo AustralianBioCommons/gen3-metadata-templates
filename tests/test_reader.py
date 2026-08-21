@@ -163,3 +163,134 @@ def test_read_meta_recovers_target_and_path(filled_workbook):
     assert meta["target_node"] == "sample"
     assert meta["node_order"] == "subject,visit,sample"
     assert meta["node_sheets"]["subject"] == "subject"
+
+
+def _colspec(**overrides):
+    """A ColumnSpec with sensible defaults, for coercion tests."""
+    from gen3_metadata_templates.model import ColumnKind, ColumnSpec
+
+    base = dict(
+        header="x",
+        prop_name="x",
+        kind=ColumnKind.PROPERTY,
+        data_type="string",
+        required=False,
+    )
+    base.update(overrides)
+    return ColumnSpec(**base)
+
+
+def test_midnight_datetime_reads_as_date_only():
+    """A date typed into Excel comes back as YYYY-MM-DD, not with T00:00:00.
+
+    openpyxl returns a date-formatted cell as `datetime(2024, 1, 31, 0, 0)`.
+    Gen3 dictionaries validate dates with anchored `^\\d{4}-\\d{2}-\\d{2}$`
+    patterns, so the old full-isoformat reading ("2024-01-31T00:00:00") failed
+    validation for a value the user entered correctly.
+    """
+    import datetime as dt
+
+    assert coerce_cell(dt.datetime(2024, 1, 31), _colspec()) == "2024-01-31"
+
+
+def test_true_datetime_keeps_its_time_component():
+    """A cell with a real time-of-day still round-trips in full."""
+    import datetime as dt
+
+    assert coerce_cell(dt.datetime(2024, 1, 31, 9, 30), _colspec()) == "2024-01-31T09:30:00"
+
+
+def test_time_value_reads_as_isoformat():
+    """A time-formatted cell (openpyxl yields datetime.time) becomes HH:MM:SS."""
+    import datetime as dt
+
+    assert coerce_cell(dt.time(9, 30, 5), _colspec()) == "09:30:05"
+
+
+def test_datetime_in_link_column_is_normalised_and_noted():
+    """An ID that Excel turned into a date folds to a clean date string + note.
+
+    The old behaviour produced `str(datetime)` = "2024-01-31 00:00:00", an ID
+    that could never match its parent. Now the value normalises like any other
+    cell and the conversion is recorded so the reader can warn about it.
+    """
+    import datetime as dt
+
+    from gen3_metadata_templates.model import ColumnKind
+
+    notes = []
+    result = coerce_cell(
+        dt.datetime(2024, 1, 31),
+        _colspec(header="subject.submitter_id", kind=ColumnKind.LINK, link_target="subject"),
+        notes=notes,
+    )
+    assert result == {"submitter_id": "2024-01-31"}
+    assert notes and notes[0][0] == "date_in_link"
+
+
+def test_integer_array_items_are_coerced_to_integers():
+    """An array-of-integer property splits and types each part.
+
+    Input: the cell text "1; 2; 3" in a column whose schema declares
+    `items: {type: integer}`. The old reader hardcoded item type to string,
+    producing ["1", "2", "3"] which then failed schema validation.
+    """
+    col = _colspec(data_type="array", is_multi=True, item_type="integer")
+    assert coerce_cell("1; 2; 3", col) == [1, 2, 3]
+
+
+def test_enum_fold_corrects_unambiguous_case_mismatch():
+    """'male ' matches enum value 'Male' when only one value can match.
+
+    Excel and hand-typing produce case/whitespace drift constantly. The fold
+    corrects it — and records a note so validation can tell the user what was
+    matched — because the corrected value is exactly an allowed value; nothing
+    invalid slips through.
+    """
+    notes = []
+    col = _colspec(data_type="enum", enum=("Male", "Female", "Unknown"))
+    assert coerce_cell("male ", col, notes=notes) == "Male"
+    assert notes and notes[0][0] == "enum_fold"
+
+
+def test_enum_fold_leaves_ambiguous_matches_alone():
+    """When two allowed values differ only by case, no fold happens.
+
+    Gen3 enums can legally contain case-variants; guessing between them would
+    put words in the submitter's mouth. The raw value passes through so the
+    validator flags it instead.
+    """
+    col = _colspec(data_type="enum", enum=("Unknown", "unknown"))
+    assert coerce_cell("UNKNOWN", col) == "UNKNOWN"
+
+
+def test_numeric_in_text_column_warns_once_per_column(mini_bundle, tmp_path):
+    """Three numeric cells in one text column yield one aggregated warning.
+
+    A pasted column converts wholesale, so per-cell warnings would flood a
+    5000-row sheet. Input: three subject_id cells holding real numbers (what
+    Excel makes of "94.2010"). Expected: exactly one warning naming the
+    column, the count, and the first cell.
+    """
+    import openpyxl
+
+    from gen3_metadata_templates import build_template_spec, write_template
+    from gen3_metadata_templates.workbook.reader import read_workbook
+
+    spec = build_template_spec(mini_bundle, "sample", ["subject", "visit", "sample"])
+    out = tmp_path / "numeric_ids.xlsx"
+    write_template(spec, out, data_rows=10)
+    wb = openpyxl.load_workbook(out)
+    for i, value in enumerate((94.201, 51.2005, 8.2003), start=3):
+        wb["subject"][f"A{i}"] = f"subj_{i}"
+        wb["subject"][f"B{i}"] = value  # subject_id: numbers, as a paste would leave them
+    wb.save(out)
+
+    parsed = read_workbook(out, spec)
+    warnings = [w for w in parsed.warnings if "arrived as numbers" in w]
+    assert len(warnings) == 1
+    assert "3 value(s)" in warnings[0]
+    assert "'subject_id'" in warnings[0]
+    assert "subject!B3" in warnings[0]
+    # The values themselves still read as their cleaned text.
+    assert parsed.records["subject"][0]["subject_id"] == "94.201"

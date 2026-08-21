@@ -107,8 +107,9 @@ What you're seeing:
 
 Three things to know before you type:
 
-1. **Enter data from row 3 down.** Rows 1 and 2 belong to the template — and
-   they're locked, so you can't break them by accident.
+1. **Enter data from row 3 down.** Rows 1 and 2 belong to the template — their
+   contents can't be edited, but everything you normally do with data still
+   works: paste, format, sort with the filter arrows, insert and delete rows.
 2. On every sheet, **column A is `submitter_id`** — your own label for each
    row. The walkthrough explains it in a moment.
 3. When a sheet has a parent, **the column right after `submitter_id` is the
@@ -119,6 +120,28 @@ Three things to know before you type:
 !!! note
     You do not have to fill in every sheet. Fill the ones that apply to your
     data and leave the rest empty — an empty sheet is simply not submitted.
+
+### Pasting data in
+
+Pasting a block of values straight into the data area works. Two things are
+worth knowing:
+
+- **Paste Special → Values is the tidiest.** A plain paste brings the source's
+  formatting with it, which can replace a column's Text formatting and remove
+  its dropdown. Nothing is lost silently — validation warns you when a sheet's
+  dropdowns have been pasted over, and your values are still fully checked —
+  but Paste Special keeps the template pristine.
+- **Watch the hint row for red or amber.** Excel can't *block* a paste with
+  bad values, and a plain paste even strips the per-cell highlighting from the
+  pasted cells — so the tell-tale that always works is the **hint cell at the
+  top of the column** (row 2): it turns red when any value below it is
+  invalid, amber when a parent ID doesn't match the parent sheet yet. Typed
+  values (and Paste Special → Values) additionally highlight the exact cell.
+  To pinpoint flagged rows, run `g3mt validate --annotate checked.xlsx`.
+- **Watch what Excel did to your source data.** If the values were ever in a
+  General-formatted cell, Excel may already have turned IDs like `94.2010`
+  into numbers (dropping the trailing zero) or date-like text into real dates.
+  Validation flags the columns where that happened.
 
 ## Walkthrough: two participants, start to finish
 

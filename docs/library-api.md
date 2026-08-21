@@ -55,7 +55,18 @@ returns a `TemplateSpec`. The `path` is the chosen node path from root to target
 — you can build it yourself, or discover it with the path helpers below.
 
 `write_template(spec, output_path, *, data_rows=5000, protect_headers=True)`
-writes the `.xlsx`.
+writes the `.xlsx`. `protect_headers` locks the header/hint rows while leaving
+pasting, formatting, row insert/delete and sorting allowed (the CLI exposes it
+as `--protect/--no-protect`).
+
+Two lower-level pieces the validation layer also uses:
+`gen3_metadata_templates.workbook.reader.coerce_cell(value, col, *, notes=None)`
+normalises one raw cell toward its column's schema type (dates to ISO text,
+whole floats to clean integers, unambiguous enum case-folds), appending
+`(code, value)` tuples to `notes` for Excel-introduced conversions; and
+`gen3_metadata_templates.model.layout_fingerprint(spec)` returns the stable
+layout hash recorded in the `_g3mt` sheet. Array-typed columns carry their
+declared `items` type as `ColumnSpec.item_type`.
 
 ## Selecting several nodes
 

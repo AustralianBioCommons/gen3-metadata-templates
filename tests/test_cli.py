@@ -351,3 +351,52 @@ def test_nodes_command_is_ordered_by_category_then_name(mini_schema_path):
 
     # Within administrative, node names are alphabetical.
     assert result.output.index("core_metadata_collection") < result.output.index("program")
+
+
+def test_validate_json_out_writes_report_file(mini_schema_path, tmp_path):
+    """`--json-out FILE` writes the report as a JSON artifact, pass or fail.
+
+    Pipelines archiving validation evidence need a file, not stdout scraping.
+    The file must parse, and its "ok" must agree with the exit code, on both a
+    clean and a broken workbook.
+    """
+    out = tmp_path / "clean.xlsx"
+    runner.invoke(app, ["generate", mini_schema_path, "visit", "-o", str(out)])
+    report_path = tmp_path / "report.json"
+    result = runner.invoke(
+        app, ["validate", str(out), "-s", mini_schema_path, "--json-out", str(report_path)]
+    )
+    payload = json.loads(report_path.read_text())
+    assert result.exit_code == 0
+    assert payload["ok"] is True
+
+    # Break the workbook: an integer column holding text.
+    import openpyxl
+
+    wb = openpyxl.load_workbook(out)
+    ws = wb["visit"]
+    headers = {ws.cell(1, i + 1).value: i + 1 for i in range(ws.max_column)}
+    ws.cell(3, headers["submitter_id"], "v1")
+    ws.cell(3, headers["visit_day"], "ten")
+    wb.save(out)
+
+    result = runner.invoke(
+        app, ["validate", str(out), "-s", mini_schema_path, "--json-out", str(report_path)]
+    )
+    payload = json.loads(report_path.read_text())
+    assert result.exit_code == 1
+    assert payload["ok"] is False
+    assert payload["findings"]
+
+
+def test_json_stdout_stays_parseable_alongside_json_out(mini_schema_path, tmp_path):
+    """`--json --json-out FILE` must not corrupt the stdout JSON stream."""
+    out = tmp_path / "both.xlsx"
+    runner.invoke(app, ["generate", mini_schema_path, "visit", "-o", str(out)])
+    report_path = tmp_path / "report.json"
+    result = runner.invoke(
+        app,
+        ["validate", str(out), "-s", mini_schema_path, "--json", "--json-out", str(report_path)],
+    )
+    assert json.loads(result.output)["ok"] is True
+    assert json.loads(report_path.read_text())["ok"] is True

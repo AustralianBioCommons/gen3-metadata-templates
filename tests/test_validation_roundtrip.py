@@ -345,3 +345,84 @@ def test_branching_multi_target_roundtrip(mini_bundle, tmp_path):
 
     report = validate_workbook(out, str(mini_bundle.schema_path))
     assert report.ok, [f"{f.location}: {f.message}" for f in report.findings]
+
+
+def test_excel_date_cell_passes_anchored_date_pattern(mini_bundle, mini_schema_path, tmp_path):
+    """A real date typed in Excel validates against `^\\d{4}-\\d{2}-\\d{2}$`.
+
+    openpyxl hands the reader `datetime(2026, 5, 14, 0, 0)` for a
+    date-formatted cell. The old reader kept the full isoformat, so a date the
+    user entered perfectly well failed the anchored date pattern on
+    `visit_date`. This is the end-to-end regression guard through a genuinely
+    generated sheet, not just the coercion function.
+    """
+    import datetime as dt
+
+    import openpyxl
+
+    spec = build_template_spec(mini_bundle, "visit", ["subject", "visit"])
+    out = tmp_path / "dates.xlsx"
+    write_template(spec, out, data_rows=5)
+
+    wb = openpyxl.load_workbook(out)
+    ws = wb["visit"]
+    headers = {ws.cell(1, i + 1).value: i + 1 for i in range(ws.max_column)}
+    ws.cell(3, headers["submitter_id"], "v1")
+    ws.cell(3, headers["visit_id"], "V01")
+    ws.cell(3, headers["visit_date"], dt.datetime(2026, 5, 14))  # what Excel stores for a date
+    wb["subject"].cell(3, 1, "subj_1")
+    wb["subject"].cell(3, 2, "S01")
+    ws.cell(3, headers["subject.submitter_id"], "subj_1")
+    wb.save(out)
+
+    report = validate_workbook(out, mini_schema_path)
+    assert report.ok, [f.message for f in report.findings]
+
+
+def test_layout_fingerprint_mismatch_warns(mini_bundle, mini_schema_path, tmp_path):
+    """A tampered fingerprint yields a warning, never a failure.
+
+    The fingerprint catches a dictionary changed without a version bump. It is
+    advisory: values are still fully checked, so a mismatch must not flip a
+    valid workbook to failing.
+    """
+    import openpyxl
+
+    from gen3_metadata_templates.constants import META_SHEET
+
+    spec = build_template_spec(mini_bundle, "visit", ["subject", "visit"])
+    out = tmp_path / "drifted.xlsx"
+    write_template(spec, out, data_rows=5)
+
+    wb = openpyxl.load_workbook(out)
+    meta = wb[META_SHEET]
+    for row in meta.iter_rows():
+        if row[0].value == "layout_fingerprint":
+            row[1].value = "v1:deadbeef"
+    wb.save(out)
+
+    report = validate_workbook(out, mini_schema_path)
+    assert report.ok
+    assert any("column layout" in w for w in report.warnings)
+
+
+def test_workbook_without_fingerprint_stays_silent(mini_bundle, mini_schema_path, tmp_path):
+    """Pre-2.4.0 workbooks (no fingerprint key) get no layout warning."""
+    import openpyxl
+
+    from gen3_metadata_templates.constants import META_SHEET
+
+    spec = build_template_spec(mini_bundle, "visit", ["subject", "visit"])
+    out = tmp_path / "old_style.xlsx"
+    write_template(spec, out, data_rows=5)
+
+    wb = openpyxl.load_workbook(out)
+    meta = wb[META_SHEET]
+    for row in meta.iter_rows():
+        if row[0].value == "layout_fingerprint":
+            row[0].value = None
+            row[1].value = None
+    wb.save(out)
+
+    report = validate_workbook(out, mini_schema_path)
+    assert not any("column layout" in w for w in report.warnings)

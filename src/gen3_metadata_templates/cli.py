@@ -255,6 +255,14 @@ def generate(
         rich_help_panel="Output",
         help="Overwrite the output file if it already exists.",
     ),
+    protect: bool = typer.Option(
+        True,
+        "--protect/--no-protect",
+        rich_help_panel="Output",
+        help="Lock the header and hint rows (on by default; pasting, sorting and "
+        "row insert/delete stay allowed). --no-protect leaves the sheets fully "
+        "editable.",
+    ),
     category: Optional[str] = typer.Option(
         None,
         "--category",
@@ -363,7 +371,7 @@ def generate(
             err_console.print(f"[red]{out_path} already exists.[/] Use --force to overwrite.")
             raise typer.Exit(2)
 
-        write_template(spec, out_path, data_rows=rows)
+        write_template(spec, out_path, data_rows=rows, protect_headers=protect)
 
         if single_target_mode:
             console.print(
@@ -391,6 +399,12 @@ def validate(
     json_out: bool = typer.Option(
         False, "--json", help="Print the report as JSON instead of tables."
     ),
+    json_out_file: Optional[Path] = typer.Option(
+        None,
+        "--json-out",
+        help="Also write the JSON report to FILE (written on pass and fail — "
+        "useful as a pipeline artifact).",
+    ),
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Also show the raw underlying error messages."
     ),
@@ -406,6 +420,11 @@ def validate(
             console.print_json(json.dumps(to_json(report)))
         else:
             render_console(report, console, verbose=verbose)
+
+        if json_out_file is not None:
+            json_out_file.write_text(json.dumps(to_json(report), indent=2))
+            if not json_out:
+                console.print(f"[green]Wrote report[/] {json_out_file}")
 
         if annotate is not None:
             write_annotated_copy(workbook, report, annotate)

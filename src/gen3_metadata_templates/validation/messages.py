@@ -8,6 +8,7 @@ example, using the column's schema info for context.
 
 from __future__ import annotations
 
+import difflib
 import re
 from typing import Optional
 
@@ -44,17 +45,28 @@ def friendly_message(error: dict, column: Optional[ColumnSpec]) -> str:
         msg = f"{prefix}{word}."
         if example:
             msg += f" This column needs {word} ({example})."
+        hint = _excel_hint(value, wanted)
+        if hint:
+            msg += f" {hint}"
         return msg
 
     if validator == "enum":
         allowed = list(column.enum) if column and column.enum else error.get("validator_value", [])
+        value = _extract_value(error)
+        suggestion = ""
+        if value and allowed:
+            close = difflib.get_close_matches(value, [str(a) for a in allowed], n=1, cutoff=0.8)
+            if close:
+                suggestion = f"Did you mean '{close[0]}'? "
         shown = ", ".join(map(str, allowed[:6]))
         more = (
             ""
             if len(allowed) <= 6
             else f", ... ({len(allowed) - 6} more — see the Dictionary sheet)"
         )
-        return f"This value isn't one of the allowed values. Pick one of: {shown}{more}."
+        return (
+            f"This value isn't one of the allowed values. {suggestion}Pick one of: {shown}{more}."
+        )
 
     if validator == "required":
         prop = _required_prop(raw)
@@ -93,6 +105,27 @@ def friendly_message(error: dict, column: Optional[ColumnSpec]) -> str:
 
     # Fallback: hand back the raw message, lightly cleaned.
     return raw or "This value is invalid."
+
+
+def _excel_hint(value: str, wanted_type: str) -> str:
+    """A one-line explanation when the offending value looks Excel-made.
+
+    Users rarely *type* ``1.2e-05`` or ``True`` — Excel converts long numbers
+    to scientific notation and true/false-ish text to booleans. Naming the
+    culprit turns a baffling type error into an actionable one.
+    """
+    if not value:
+        return ""
+    if re.search(r"\d[eE][+-]?\d", value):
+        return (
+            "This looks like Excel's scientific notation for a long number — "
+            "format the column as Text and re-type the full value."
+        )
+    if wanted_type == "string" and value.strip().lower() in ("true", "false"):
+        return (
+            "Excel turned this into a TRUE/FALSE value — format the column as Text and re-type it."
+        )
+    return ""
 
 
 def _required_prop(raw: str) -> str:

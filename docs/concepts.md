@@ -62,6 +62,17 @@ This is how relationships are expressed without any special syntax:
 See [Filling in a template](filling-templates.md) for a gentle start-to-finish
 walkthrough with worked examples.
 
+## Column order is a frozen contract
+
+Every sheet lays its columns out the same way: `submitter_id` first, then every
+parent-link column (in the order the parent sheets appear in the workbook),
+then required properties alphabetically, then optional properties
+alphabetically. Submitters, the validator, and downstream ingestion all rely on
+it, so the order is pinned by tests and only changes deliberately. The layout
+depends on which nodes are in the template (a link column only exists when its
+parent sheet does), but the same schema and the same selection always produce
+the same layout.
+
 ## Categories
 
 Every node declares a **category** — a grouping such as `clinical`,
